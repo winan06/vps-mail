@@ -45,13 +45,17 @@ module_firewall() {
         return 0
     fi
 
-    # Allow first, then the default policy: SSH is open before anything denies it.
+    # Allow first, then the default policy: SSH is open before anything denies it. An active
+    # firewall that already denies incoming keeps its SSH rules as they are, so SSH moved to
+    # wg0 (spec §3) or limited to some addresses stays that way on a re-run.
     local rule port ssh
-    ssh=$(_ssh_allow_rules)
-    for rule in $ssh; do
-        ufw allow "$rule" >/dev/null
-    done
-    say "SSH allowed on: $(echo "$ssh" | tr '\n' ' ' | sed 's/ $//')"
+    if [[ $status != *"Status: active"* || $status != *"Default: deny (incoming)"* ]]; then
+        ssh=$(_ssh_allow_rules)
+        for rule in $ssh; do
+            ufw allow "$rule" >/dev/null
+        done
+        say "SSH allowed on: $(echo "$ssh" | tr '\n' ' ' | sed 's/ $//')"
+    fi
     for port in "${MAILHOST_PUBLIC_PORTS[@]}"; do
         ufw allow "$port/tcp" >/dev/null
     done

@@ -42,14 +42,14 @@ swap() { printf 'MemTotal:  960000 kB\nSwapTotal: %s kB\n' "$1" >"$MAILHOST_MEMI
 @test "does nothing when SwapTotal is enough or swap_min_mb is 0" {
     swap 4194300
     run module_swap
-    ! grep -q '^fallocate' "$STUB_LOG"
+    ! grep -q '^fallocate' "$STUB_LOG" || false
 
     rm -f "$MAILHOST_SYSCTL_FILE"
     swap 0
     MAILHOST_TIER=standard
     run module_swap
     [ "$status" -eq 0 ]
-    ! grep -q '^fallocate' "$STUB_LOG"
+    ! grep -q '^fallocate' "$STUB_LOG" || false
     [ ! -e "$MAILHOST_SYSCTL_FILE" ]
 }
 
@@ -58,21 +58,21 @@ swap() { printf 'MemTotal:  960000 kB\nSwapTotal: %s kB\n' "$1" >"$MAILHOST_MEMI
     run module_swap
     [ "$status" -eq 1 ]
     [[ "$output" == *"disk"* ]]
-    ! grep -q '^fallocate' "$STUB_LOG"
+    ! grep -q '^fallocate' "$STUB_LOG" || false
 }
 
 @test "swapon failure warns in test, dies in production" {
     stub swapon 1
     run module_swap
     [ "$status" -eq 1 ]
-    ! grep -q swapfile "$MAILHOST_FSTAB"
+    ! grep -q swapfile "$MAILHOST_FSTAB" || false
 
     INSTALL_PROFILE=test
     rm -f "$MAILHOST_SWAPFILE"
     run module_swap
     [ "$status" -eq 0 ]
     [[ "$output" == *"WARN"* ]]
-    ! grep -q swapfile "$MAILHOST_FSTAB"
+    ! grep -q swapfile "$MAILHOST_FSTAB" || false
 }
 
 @test "an active swap file that is too small gets a second file for the gap" {
@@ -84,7 +84,7 @@ swap() { printf 'MemTotal:  960000 kB\nSwapTotal: %s kB\n' "$1" >"$MAILHOST_MEMI
     extra="$MAILHOST_SWAPFILE-mailhost"
     grep -q "^fallocate -l 1024M $extra$" "$STUB_LOG"
     grep -q "^swapon $extra$" "$STUB_LOG"
-    ! grep -q "^swapon $MAILHOST_SWAPFILE$" "$STUB_LOG"
+    ! grep -q "^swapon $MAILHOST_SWAPFILE$" "$STUB_LOG" || false
     [ "$(grep -c "^$extra none swap sw 0 0$" "$MAILHOST_FSTAB")" -eq 1 ]
 }
 

@@ -267,8 +267,11 @@ svc_restart() {
     say "restarted $1"
 }
 
+# With systemd, Ubuntu's postfix.service is a oneshot that always looks active; the real
+# daemon is postfix@-.
 svc_is_active() {
     if _has_systemd; then
+        if [[ $1 == postfix ]]; then systemctl is-active --quiet postfix@-; return; fi
         systemctl is-active --quiet "$1"
     else
         service "$1" status >/dev/null 2>&1

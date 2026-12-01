@@ -62,7 +62,7 @@ setup() {
     while IFS='=' read -r _ v; do
         [ -n "$v" ] && ! grep -qF "$v" "$R"
     done <"$MAILHOST_ROOT/etc/mailhost/db.env"
-    ! grep -qF "$(cat "$MAILHOST_ROOT/etc/mailhost/redis.pass")" "$R"
+    ! grep -qF "$(cat "$MAILHOST_ROOT/etc/mailhost/redis.pass")" "$R" || false
     [[ "$output" != *"$(printf 'a%.0s' {1..48})"* ]]
 }
 
@@ -73,13 +73,13 @@ setup() {
     # a second run rewrites it in place and never prints changed/reloaded/restarted (C24)
     run module_report
     [ "$(stat -c %a "$R")" = 600 ]
-    ! grep -qE '^(changed|reloaded|restarted)' <<<"$output"
+    ! grep -qE '^(changed|reloaded|restarted)' <<<"$output" || false
 }
 
 @test "report shows the tier, and the reduced-protection line only for tiny" {
     run module_report
     grep -qx 'Tier: small' "$R"
-    ! grep -q 'Reduced protection' "$R"
+    ! grep -q 'Reduced protection' "$R" || false
     MAILHOST_TIER=tiny
     run module_report
     grep -qx 'Tier: tiny' "$R"

@@ -49,7 +49,8 @@ _acl_bytes() { if [[ -n $1 ]]; then printf '%s\n' "$1"; fi; }
 
 # _acl_write FILE CONTENT: replaces FILE atomically unless it already holds CONTENT as a plain
 # file with mode 0600 (and owner vmail when chown is possible). mv -T replaces a symlink at
-# FILE instead of following it. Prints "changed FILE".
+# FILE instead of following it. Prints "changed FILE". Returns 1 when unchanged, 3 when the
+# write failed.
 _acl_write() {
     local f=$1 content=$2 tmp
     if [[ -f $f && ! -L $f ]] && cmp -s "$f" <(_acl_bytes "$content") \
@@ -57,11 +58,13 @@ _acl_write() {
         && { ! _acl_can_chown || [[ $(stat -c %U "$f") == vmail ]]; }; then
         return 1
     fi
-    tmp=$(mktemp "$(dirname "$f")/dovecot-acl.XXXXXX") || return 3
-    _acl_bytes "$content" >"$tmp"
-    chmod 0600 "$tmp"
-    if _acl_can_chown; then chown vmail:vmail "$tmp"; fi
-    mv -fT "$tmp" "$f"
+    tmp=$(mktemp "$(dirname "$f")/dovecot-acl.XXXXXX") || { echo "cannot write $f" >&2; return 3; }
+    if ! { _acl_bytes "$content" >"$tmp" && chmod 0600 "$tmp" \
+        && { ! _acl_can_chown || chown vmail:vmail "$tmp"; } && mv -fT "$tmp" "$f"; }; then
+        rm -f "$tmp"
+        echo "cannot write $f" >&2
+        return 3
+    fi
     echo "changed $f"
 }
 
@@ -113,7 +116,7 @@ acl_sync_from_rows() {
         lines[$md]+="user=$member $rights"$'\n'
     done
 
-    local all=0 dir content changed sub
+    local all=0 dir content changed sub rc failed=0
     if [[ $state == - ]]; then
         all=${ACL_QUEUE_ALL:-0}
     elif [[ -n $state && ! -e $state/.initialized ]]; then
@@ -126,7 +129,9 @@ acl_sync_from_rows() {
         changed=0
         for sub in "$dir" "$dir"/.[!.]*; do
             [[ -d $sub && ! -L $sub ]] || continue
-            if _acl_write "$sub/dovecot-acl" "$content"; then changed=1; fi
+            rc=0
+            _acl_write "$sub/dovecot-acl" "$content" || rc=$?
+            if ((rc == 0)); then changed=1; elif ((rc >= 2)); then failed=1; fi
         done
         # Dovecot keeps a list of the folders a member may see; it rebuilds it when it is gone.
         if ((changed)) && [[ -f $dir/dovecot-acl-list && ! -L $dir/dovecot-acl-list ]]; then
@@ -134,6 +139,7 @@ acl_sync_from_rows() {
         fi
         if ((changed || all)); then _acl_queue "$state" "$md"; fi
     done
+    if ((failed)); then return 3; fi
     if ((refused)); then return 2; fi
     return 0
 }

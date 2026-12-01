@@ -79,7 +79,7 @@ setup() {
     stub certbot 0
     run module_certbot
     [ "$status" -eq 0 ]
-    ! grep -q '^certbot' "$STUB_LOG"
+    ! grep -q '^certbot' "$STUB_LOG" || false
 }
 
 @test "certbot uses webroot /var/www/acme and --keep-until-expiring, then repoints the links" {
@@ -114,5 +114,5 @@ setup() {
     [ "$status" -eq 0 ]
     grep -qx 'systemctl reload postfix' "$STUB_LOG"
     grep -qx 'systemctl reload dovecot' "$STUB_LOG"
-    ! grep -qx 'systemctl reload nginx' "$STUB_LOG"
+    ! grep -qx 'systemctl reload nginx' "$STUB_LOG" || false
 }

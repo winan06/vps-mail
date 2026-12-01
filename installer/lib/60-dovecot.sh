@@ -39,10 +39,11 @@ module_dovecot() {
     [[ -n $DB_PASS_MAIL_RO ]] || die "no DB_PASS_MAIL_RO in $MAILHOST_DB_ENV (run the mariadb module first)"
     if [[ -e /proc/net/if_inet6 ]]; then DOVECOT_LISTEN='*, ::'; else DOVECOT_LISTEN='*'; fi
     DOVECOT_AUTH_WORKERS=$(tier_value dovecot_auth_workers)
+    DOVECOT_AUTH_WORKER_LIMIT=$((DOVECOT_AUTH_WORKERS + 1))
     DOVECOT_IMAP_PROCESS_LIMIT=$(tier_value dovecot_imap_process_limit)
 
     render_template "$tpl/dovecot.conf" "$stage/dovecot.conf" \
-        PRIMARY_DOMAIN DOVECOT_LISTEN DOVECOT_AUTH_WORKERS DOVECOT_IMAP_PROCESS_LIMIT
+        PRIMARY_DOMAIN DOVECOT_LISTEN DOVECOT_AUTH_WORKERS DOVECOT_AUTH_WORKER_LIMIT DOVECOT_IMAP_PROCESS_LIMIT
     for k in 0 1 2 3 4 5 6 7 8 9; do
         APP_OFFSET=$k
         render_template "$tpl/sql/app.conf.ext" "$stage/mailhost-sql/app-$k.conf.ext" DB_PASS_MAIL_RO APP_OFFSET

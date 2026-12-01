@@ -139,6 +139,12 @@ pc() { postconf -c "$CHK" "$@"; }
     : >"$STUB_LOG"
     run module_postfix
     [ "$status" -eq 0 ]
-    ! grep -qE '^newaliases|restart|reload' "$STUB_LOG"
-    ! grep -q '^changed' <<<"$output"
+    ! grep -qE '^newaliases|restart|reload' "$STUB_LOG" || false
+    ! grep -q '^changed' <<<"$output" || false
+}
+
+@test "outbound SMTP prefers IPv4 (no IPv6 PTR or SPF needed)" {
+    module_postfix >/dev/null
+    chk
+    [ "$(pc -h smtp_address_preference)" = ipv4 ]
 }

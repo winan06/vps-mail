@@ -40,6 +40,9 @@ smtpd_tls_mandatory_protocols = >=TLSv1.2
 smtpd_tls_loglevel = 1
 smtp_tls_security_level = may
 smtp_tls_CApath = /etc/ssl/certs
+# Outbound over IPv4: the pre-flight and the report only cover the IPv4 PTR, and big
+# receivers reject IPv6 senders without a PTR and SPF for that address.
+smtp_address_preference = ipv4
 
 # ---- SASL through Dovecot, switched on for 587 and 465 only (master.cf)
 smtpd_sasl_type = dovecot

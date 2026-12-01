@@ -36,7 +36,7 @@ setup() {
     run module_redis
     [ "$(sha256sum "$PASS")" = "$before" ]
     [[ "$output" == *"unchanged $CONF"* ]]
-    ! grep -q 'restart' "$STUB_LOG"
+    ! grep -q 'restart' "$STUB_LOG" || false
 }
 
 @test "maxmemory from the tier" {

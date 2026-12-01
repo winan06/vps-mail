@@ -157,7 +157,7 @@ example.test/support/${T}carol@example.test${T}lrwstie a"
     [ "$status" -eq 0 ]
     grep -qx 'queue support@example.test' <<<"$output"
     ACL_QUEUE_ALL=1 run acl_sync_from_rows "$V" - <<<"$BOTH"
-    ! grep -q '^changed' <<<"$output"
+    ! grep -q '^changed' <<<"$output" || false
     grep -qx 'queue support@example.test' <<<"$output"
     ACL_QUEUE_ALL=0 run acl_sync_from_rows "$V" - <<<"$BOTH"
     [ -z "$output" ]
@@ -227,4 +227,10 @@ example.test/support/${T}carol@example.test${T}lrwstie a"
     [ -e "$st/.initialized" ]
     grep -qx 'example.test/support/' "$st/shared-maildirs"
     [ ! -e "$st/support@example.test" ]
+}
+
+@test "a failed write is an error, not 'unchanged'" {
+    stub mktemp 1
+    run acl_sync_from_rows "$V" <<<"$BOTH"
+    [ "$status" -ne 0 ]
 }

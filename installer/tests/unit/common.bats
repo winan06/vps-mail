@@ -89,7 +89,7 @@ setup() {
 
 @test "is_test_profile follows INSTALL_PROFILE" {
     INSTALL_PROFILE=test is_test_profile
-    ! INSTALL_PROFILE=production is_test_profile
+    ! INSTALL_PROFILE=production is_test_profile || false
 }
 
 # ---- render_template ---------------------------------------------------------------
@@ -111,7 +111,7 @@ setup() {
     stub_script envsubst 'exec /usr/bin/envsubst "$@"'
     SECRETVAL=topsecret123 render_template "$T" "$OUT" SECRETVAL
     [ "$(cat "$OUT")" = 'p=topsecret123' ]
-    ! grep -q topsecret123 "$STUB_LOG"
+    ! grep -q topsecret123 "$STUB_LOG" || false
 }
 
 # ---- install_file ------------------------------------------------------------------
@@ -179,7 +179,7 @@ setup() {
     stub dpkg-query 0 'install ok installed'
     stub apt-get 0
     pkg_install postfix dovecot-core
-    ! grep -q '^apt-get' "$STUB_LOG"
+    ! grep -q '^apt-get' "$STUB_LOG" || false
     stub dpkg-query 1
     pkg_install postfix >/dev/null
     grep -q '^apt-get install -y --no-install-recommends postfix$' "$STUB_LOG"
@@ -204,7 +204,7 @@ setup() {
     : >"$STUB_LOG"
     run svc_apply postfix "$DEST"
     [ -z "$output" ]
-    ! grep -q reload "$STUB_LOG"
+    ! grep -q reload "$STUB_LOG" || false
     MAILHOST_CHANGED=("$DEST")
     run svc_apply postfix "$DEST"
     [ "$output" = "reloaded postfix" ]
@@ -270,4 +270,11 @@ MOD
     run "$INSTALLER_DIR/mailhost-install" --config "$CONF" --only nosuchmodule
     [ "$status" -eq 1 ]
     [[ "$output" == *"no module named nosuchmodule"* ]]
+}
+
+@test "with systemd, postfix is checked through postfix@- (postfix.service is a oneshot)" {
+    mkdir -p "$MAILHOST_SYSTEMD_DIR"
+    stub_script systemctl '[ "$1" = is-active ] && [ "$3" = postfix ] && exit 0; [ "$1" = is-active ] && exit 3; exit 0'
+    ! svc_is_active postfix || false
+    grep -qx 'systemctl is-active --quiet postfix@-' "$STUB_LOG"
 }

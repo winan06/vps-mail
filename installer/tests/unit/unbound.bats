@@ -64,5 +64,5 @@ setup() {
     mkdir -p "$MAILHOST_ROOT/var/lib/unbound"
     echo key >"$MAILHOST_ROOT/var/lib/unbound/root.key"
     run module_unbound
-    ! grep -q 'unbound-helper' "$STUB_LOG"
+    ! grep -q 'unbound-helper' "$STUB_LOG" || false
 }

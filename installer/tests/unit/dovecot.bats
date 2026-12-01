@@ -65,7 +65,7 @@ block() { awk -v n="$1 {" '$0 == n { on = 1; next } on && /^}/ { exit } on' "$DC
 @test "no PAM or passwd passdb" {
     module_dovecot >/dev/null
     out=$(dn -n)
-    ! grep -qE 'driver = (pam|passwd|shadow)' <<<"$out"
+    ! grep -qE 'driver = (pam|passwd|shadow)' <<<"$out" || false
 }
 
 @test "recipient_delimiter is empty" {
@@ -111,7 +111,7 @@ block() { awk -v n="$1 {" '$0 == n { on = 1; next } on && /^}/ { exit } on' "$DC
     [[ "$(block 'service auth')" == *"unix_listener /var/spool/postfix/private/auth {"* ]]
     [[ "$(block 'service quota-status')" == *"executable = quota-status -p postfix"* ]]
     [ "$(dn -h plugin/quota_status_overquota)" = '552 5.2.2 Mailbox is full' ]
-    [[ "$(block 'service auth-worker')" == *"process_limit = 2"* ]]
+    [[ "$(block 'service auth-worker')" == *"process_limit = 3"* ]]
     [[ "$(block 'service imap')" == *"process_limit = 50"* ]]
     [ "$(dn -h auth_cache_negative_ttl)" = 0 ]
     [ "$(dn -h mail_location)" = 'maildir:~' ]
@@ -134,7 +134,7 @@ block() { awk -v n="$1 {" '$0 == n { on = 1; next } on && /^}/ { exit } on' "$DC
     : >"$STUB_LOG"
     run module_dovecot
     [ "$status" -eq 0 ]
-    ! grep -q '^changed' <<<"$output"
+    ! grep -q '^changed' <<<"$output" || false
     ! grep -qE 'reload|restart' "$STUB_LOG" || { cat "$STUB_LOG"; false; }
 }
 
@@ -144,7 +144,7 @@ block() { awk -v n="$1 {" '$0 == n { on = 1; next } on && /^}/ { exit } on' "$DC
     module_dovecot >/dev/null
     [[ "$(block 'protocol lmtp')" == *'mail_plugins = $mail_plugins sieve'* ]]
     [[ "$(block 'protocol imap')" != *sieve* ]]
-    ! grep -qE '^mail_plugins = .*sieve' "$DC/dovecot.conf"
+    ! grep -qE '^mail_plugins = .*sieve' "$DC/dovecot.conf" || false
 }
 
 @test "enotify disabled and redirects capped at 0" {
@@ -170,16 +170,14 @@ block() { awk -v n="$1 {" '$0 == n { on = 1; next } on && /^}/ { exit } on' "$DC
 @test "managesieve not configured" {
     module_dovecot >/dev/null
     [[ "$(dn -h protocols)" != *sieve* ]]
-    ! grep -vE '^[[:space:]]*#' "$DC/dovecot.conf" | grep -q managesieve
+    ! grep -vE '^[[:space:]]*#' "$DC/dovecot.conf" | grep -q managesieve || false
 }
 
 # ---- Task 11: shared mailboxes (spec §17.8) ----
 
-@test "acl plugin for all mail, imap_acl only for IMAP" {
+@test "acl plugin for all mail" {
     module_dovecot >/dev/null
     grep -qx 'mail_plugins = quota acl' "$DC/dovecot.conf"
-    [[ "$(block 'protocol imap')" == *imap_acl* ]]
-    [[ "$(block 'protocol lmtp')" != *imap_acl* ]]
 }
 
 @test "shared namespace and vfile ACLs with a 30 s cache" {
@@ -220,4 +218,17 @@ block() { awk -v n="$1 {" '$0 == n { on = 1; next } on && /^}/ { exit } on' "$DC
     grep -qx 'Type=oneshot' "$u.service"
     grep -qx 'systemctl daemon-reload' "$STUB_LOG"
     grep -qx 'systemctl enable --now mailhost-shared-acl-sync.timer' "$STUB_LOG"
+}
+
+# ---- final review fixes ----
+
+@test "owners cannot hand out rights over IMAP (no imap_acl)" {
+    module_dovecot >/dev/null
+    ! grep -vE '^[[:space:]]*#' "$DC/dovecot.conf" | grep -q imap_acl || false
+}
+
+@test "auth workers: process_limit is one above auth_worker_max_count" {
+    module_dovecot >/dev/null
+    [ "$(dn -h auth_worker_max_count)" = 2 ]
+    [[ "$(block 'service auth-worker')" == *"process_limit = 3"* ]]
 }

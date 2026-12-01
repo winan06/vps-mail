@@ -72,7 +72,7 @@ setup() {
     touch "$MAILHOST_ROOT/opt/mailhost/app/vendor/autoload.php"
     : >"$STUB_LOG"
     run module_mariadb
-    ! grep -q '^composer' "$STUB_LOG"
+    ! grep -q '^composer' "$STUB_LOG" || false
     stub rsync 0 '>f.st...... src/Db/Connection.php'
     run module_mariadb
     grep -q '^composer dump-autoload --no-dev --classmap-authoritative' "$STUB_LOG"
@@ -80,7 +80,7 @@ setup() {
 
 @test "anonymous users and the test database are removed only when present" {
     run module_mariadb
-    ! grep -q 'DROP DATABASE' "$STUB_LOG"
+    ! grep -q 'DROP DATABASE' "$STUB_LOG" || false
     stub mysql 0 '1'
     run module_mariadb
     grep -q "DELETE FROM mysql.global_priv WHERE User = ''" "$STUB_LOG"

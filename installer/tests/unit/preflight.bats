@@ -30,7 +30,7 @@ mem() { printf 'MemTotal:       %s kB\nSwapTotal:      0 kB\n' "$1" >"$MAILHOST_
 @test "os: 24.04 passes, 22.04 fails" {
     check_os
     os 22.04
-    ! check_os
+    ! check_os || false
 }
 
 @test "ram: 960000 kB passes as tiny, 850000 kB fails, 3600000 kB is small" {
@@ -38,7 +38,7 @@ mem() { printf 'MemTotal:       %s kB\nSwapTotal:      0 kB\n' "$1" >"$MAILHOST_
     check_ram
     [ "$(detect_tier)" = tiny ]
     mem 850000
-    ! check_ram
+    ! check_ram || false
     mem 3600000
     [ "$(detect_tier)" = small ]
     mem 7400000
@@ -51,28 +51,28 @@ mem() { printf 'MemTotal:       %s kB\nSwapTotal:      0 kB\n' "$1" >"$MAILHOST_
     check_mail_host_a
     [ "$MAILHOST_PUBLIC_IP" = 203.0.113.10 ]
     export AREC=198.51.100.1
-    ! check_mail_host_a
+    ! check_mail_host_a || false
     export AREC=''
-    ! check_mail_host_a
+    ! check_mail_host_a || false
 }
 
 @test "ptr: MAIL_HOST. passes, other name fails" {
     MAILHOST_PUBLIC_IP=203.0.113.10
     check_ptr
     export PTR=other.example.com.
-    ! check_ptr
+    ! check_ptr || false
 }
 
 @test "outbound 25: a 220 banner passes, a timeout fails" {
     check_outbound_25
     stub timeout 124
-    ! check_outbound_25
+    ! check_outbound_25 || false
 }
 
 @test "wg0: missing fails, UNKNOWN passes" {
     check_wg0
     export NOWG=1
-    ! check_wg0
+    ! check_wg0 || false
 }
 
 @test "production: one network failure stops and lists every failure" {

@@ -30,7 +30,7 @@ line_of() { grep -n -- "$1" "$STUB_LOG" | head -n1 | cut -d: -f1; }
 
 @test "never resets or deletes rules" {
     run module_firewall
-    ! grep -qE '^ufw (reset|delete)' "$STUB_LOG"
+    ! grep -qE '^ufw (reset|delete)' "$STUB_LOG" || false
 }
 
 @test "no netfilter: warns in test, dies in production" {
@@ -41,14 +41,14 @@ line_of() { grep -n -- "$1" "$STUB_LOG" | head -n1 | cut -d: -f1; }
     run module_firewall
     [ "$status" -eq 0 ]
     [[ "$output" == *WARN* ]]
-    ! grep -q '^ufw allow' "$STUB_LOG"
+    ! grep -q '^ufw allow' "$STUB_LOG" || false
 }
 
 @test "an active firewall is not enabled again" {
     stub_script ufw '[ "$1" = status ] && printf "Status: active\nDefault: deny (incoming), allow (outgoing), disabled (routed)\n"; exit 0'
     run module_firewall
     [ "$status" -eq 0 ]
-    ! grep -q -- '--force enable' "$STUB_LOG"
+    ! grep -q -- '--force enable' "$STUB_LOG" || false
 }
 
 @test "SSH and the public ports are allowed before the default policy is set" {
@@ -60,7 +60,7 @@ line_of() { grep -n -- "$1" "$STUB_LOG" | head -n1 | cut -d: -f1; }
 @test "an active firewall that already has the defaults is not restarted by ufw default" {
     stub_script ufw '[ "$1" = status ] && printf "Status: active\nDefault: deny (incoming), allow (outgoing), disabled (routed)\n"; exit 0'
     run module_firewall
-    ! grep -q '^ufw default' "$STUB_LOG"
+    ! grep -q '^ufw default' "$STUB_LOG" || false
 }
 
 @test "allows every port sshd really listens on, before enabling" {
@@ -100,5 +100,14 @@ line_of() { grep -n -- "$1" "$STUB_LOG" | head -n1 | cut -d: -f1; }
     run module_firewall
     [ "$status" -eq 0 ]
     grep -qx 'ufw allow 22/tcp' "$STUB_LOG"
-    ! grep -qx 'ufw allow OpenSSH' "$STUB_LOG"
+    ! grep -qx 'ufw allow OpenSSH' "$STUB_LOG" || false
+}
+
+@test "a re-run on an active firewall adds no SSH rules (SSH may have moved to wg0)" {
+    stub sshd 0 'port 22'
+    stub_script ufw '[ "$1" = status ] && printf "Status: active\nDefault: deny (incoming), allow (outgoing), disabled (routed)\n"; exit 0'
+    run module_firewall
+    [ "$status" -eq 0 ]
+    ! grep -qE '^ufw allow (22/tcp|OpenSSH)$' "$STUB_LOG" || false
+    grep -qx 'ufw allow 25/tcp' "$STUB_LOG"
 }
