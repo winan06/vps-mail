@@ -1,0 +1,6 @@
+# Written by mailhost-install (50-postfix). Read live from MariaDB as mail_ro.
+hosts = unix:/run/mysqld/mysqld.sock
+user = mail_ro
+password = ${DB_PASS_MAIL_RO}
+dbname = mailhost
+query = SELECT '%s' FROM v_domains WHERE name = '%d'

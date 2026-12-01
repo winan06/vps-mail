@@ -1,0 +1,13 @@
+# Written by mailhost-install (50-postfix). SRS for mail forwarded out of the hosted domains;
+# hosted senders are skipped by Postfix (srs_skip.cf), so no exclude list is needed here.
+SRS_DOMAIN=${MAIL_HOST}
+SRS_EXCLUDE_DOMAINS=
+SRS_SEPARATOR==
+SRS_SECRET=/etc/postsrsd.secret
+SRS_HASHLENGTH=4
+SRS_HASHMIN=4
+SRS_FORWARD_PORT=10001
+SRS_REVERSE_PORT=10002
+RUN_AS=postsrsd
+SRS_LISTEN_ADDR=127.0.0.1
+CHROOT=/var/lib/postsrsd

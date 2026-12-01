@@ -1,0 +1,69 @@
+# Written by mailhost-install (50-postfix). The installer owns this file. Local changes go in
+# /etc/mailhost/local/postfix-main.cf, which is appended at the end (its settings win).
+compatibility_level = 3.6
+
+# ---- identity
+myhostname = ${MAIL_HOST}
+myorigin = $myhostname
+mydestination = $myhostname, localhost
+mynetworks = 127.0.0.0/8 [::1]/128
+inet_interfaces = all
+inet_protocols = ${POSTFIX_INET_PROTOCOLS}
+smtpd_banner = $myhostname ESMTP
+disable_vrfy_command = yes
+smtpd_helo_required = yes
+biff = no
+append_dot_mydomain = no
+readme_directory = no
+
+# ---- local recipients: system users, aliases (root goes to ADMIN_EMAIL) and valid SRS
+# addresses (postsrsd's reverse map), so a forged SRS bounce is refused at RCPT
+alias_maps = hash:/etc/aliases
+alias_database = hash:/etc/aliases
+local_recipient_maps = proxy:unix:passwd.byname $alias_maps tcp:127.0.0.1:10002
+
+# ---- hosted domains, read live from MariaDB as mail_ro
+virtual_mailbox_domains = proxy:mysql:/etc/postfix/sql/domains.cf
+virtual_mailbox_maps = proxy:mysql:/etc/postfix/sql/mailboxes.cf
+virtual_alias_maps = proxy:mysql:/etc/postfix/sql/aliases.cf
+virtual_transport = lmtp:unix:private/dovecot-lmtp
+message_size_limit = ${MESSAGE_SIZE_BYTES}
+mailbox_size_limit = 0
+default_process_limit = ${POSTFIX_PROCESS_LIMIT}
+
+# ---- TLS (one certificate for MAIL_HOST; TLS 1.2 or higher)
+smtpd_tls_chain_files = /etc/mailhost/tls/privkey.pem, /etc/mailhost/tls/fullchain.pem
+smtpd_tls_security_level = may
+smtpd_tls_auth_only = yes
+smtpd_tls_protocols = >=TLSv1.2
+smtpd_tls_mandatory_protocols = >=TLSv1.2
+smtpd_tls_loglevel = 1
+smtp_tls_security_level = may
+smtp_tls_CApath = /etc/ssl/certs
+
+# ---- SASL through Dovecot, switched on for 587 and 465 only (master.cf)
+smtpd_sasl_type = dovecot
+smtpd_sasl_path = private/auth
+smtpd_sasl_auth_enable = no
+smtpd_sender_login_maps = proxy:mysql:/etc/postfix/sql/sender_login.cf
+
+# ---- port 25
+smtpd_helo_restrictions = reject_invalid_helo_hostname, reject_non_fqdn_helo_hostname
+smtpd_sender_restrictions = reject_non_fqdn_sender, check_sender_access proxy:mysql:/etc/postfix/sql/hosted_sender.cf
+smtpd_relay_restrictions = reject_unauth_destination
+smtpd_recipient_restrictions = reject_non_fqdn_recipient, check_recipient_access proxy:mysql:/etc/postfix/sql/rejected_recipients.cf, reject_unlisted_recipient, check_policy_service unix:private/quota-status
+# The default without smtpd_access_maps: hosted_sender.cf matches the exact domain only, so a
+# newsletter from bounce@news.example.test is not taken for a forged example.test sender.
+parent_domain_matches_subdomains = debug_peer_list fast_flush_domains mynetworks permit_mx_backup_networks qmqpd_authorized_clients relay_domains
+
+# ---- postscreen (127.255.255.x is Spamhaus refusing the resolver, not a listing)
+postscreen_access_list = permit_mynetworks
+postscreen_dnsbl_sites = zen.spamhaus.org=127.0.0.[2..11]
+postscreen_dnsbl_action = enforce
+postscreen_greet_action = enforce
+
+# ---- SRS (postsrsd): hosted senders are kept as they are, all other senders are rewritten
+sender_canonical_maps = proxy:mysql:/etc/postfix/sql/srs_skip.cf, tcp:127.0.0.1:10001
+sender_canonical_classes = envelope_sender
+recipient_canonical_maps = tcp:127.0.0.1:10002
+recipient_canonical_classes = envelope_recipient, header_recipient

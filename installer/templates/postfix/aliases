@@ -1,0 +1,4 @@
+# Written by mailhost-install (50-postfix). Mail for root and postmaster at this host goes to
+# the administrator.
+postmaster: root
+root: ${ADMIN_EMAIL}
