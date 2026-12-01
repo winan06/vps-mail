@@ -137,3 +137,38 @@ block() { awk -v n="$1 {" '$0 == n { on = 1; next } on && /^}/ { exit } on' "$DC
     ! grep -q '^changed' <<<"$output"
     ! grep -qE 'reload|restart' "$STUB_LOG" || { cat "$STUB_LOG"; false; }
 }
+
+# ---- Task 10: Pigeonhole, locked down (spec §17.3, §17.4) ----
+
+@test "sieve plugin only for lmtp" {
+    module_dovecot >/dev/null
+    [[ "$(block 'protocol lmtp')" == *'mail_plugins = $mail_plugins sieve'* ]]
+    [[ "$(block 'protocol imap')" != *sieve* ]]
+    ! grep -qE '^mail_plugins = .*sieve' "$DC/dovecot.conf"
+}
+
+@test "enotify disabled and redirects capped at 0" {
+    module_dovecot >/dev/null
+    [ "$(dn -h plugin/sieve_extensions)" = -enotify ]
+    [ "$(dn -h plugin/sieve_max_redirects)" = 0 ]
+}
+
+@test "one script file per mailbox, with its own log" {
+    module_dovecot >/dev/null
+    [ "$(dn -h plugin/sieve)" = 'file:~/sieve/mailhost.sieve' ]
+    [ "$(dn -h plugin/sieve_user_log)" = '~/sieve/mailhost.log' ]
+}
+
+@test "vacation periods 1d / 7d / 30d, sent from the recipient" {
+    module_dovecot >/dev/null
+    [ "$(dn -h plugin/sieve_vacation_min_period)" = 1d ]
+    [ "$(dn -h plugin/sieve_vacation_default_period)" = 7d ]
+    [ "$(dn -h plugin/sieve_vacation_max_period)" = 30d ]
+    [ "$(dn -h plugin/sieve_vacation_send_from_recipient)" = yes ]
+}
+
+@test "managesieve not configured" {
+    module_dovecot >/dev/null
+    [[ "$(dn -h protocols)" != *sieve* ]]
+    ! grep -vE '^[[:space:]]*#' "$DC/dovecot.conf" | grep -q managesieve
+}
