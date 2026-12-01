@@ -51,3 +51,10 @@ The saved tier is kept on every re-run, even after a RAM upgrade. Run with `--re
   machine: on the hub, run
   `swaks --server <MAIL_HOST> --from someone@example.net --to x@example.net --quit-after RCPT`
   and expect `554 5.7.1 ... Relay access denied`.
+
+## Folder names
+
+IMAP folders use `/` as the separator, and the mail store is Maildir++, which keeps every folder
+as one directory named with dots. So a folder name may not contain a `.`: Dovecot refuses
+`Projects/2026 Q1.v2` with "Character not allowed in mailbox name: '.'", while `Work/Boss` works.
+Step 7's folder picker must refuse a `.` too.

@@ -1,0 +1,5 @@
+# Written by mailhost-install (60-dovecot): home, owner and quota of each mailbox.
+driver = mysql
+connect = host=/run/mysqld/mysqld.sock dbname=mailhost user=mail_ro password=${DB_PASS_MAIL_RO}
+user_query = SELECT CONCAT('/var/vmail/', maildir) AS home, 5000 AS uid, 5000 AS gid, CONCAT('*:storage=', quota_mb, 'M') AS quota_rule FROM v_mailboxes WHERE email = '%u'
+iterate_query = SELECT email AS user FROM v_mailboxes
