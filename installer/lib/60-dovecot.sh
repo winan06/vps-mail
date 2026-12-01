@@ -58,5 +58,28 @@ module_dovecot() {
         install_file "$f" "$dc/mailhost-sql/$(basename "$f")" 0640 root:dovecot
         files+=("$dc/mailhost-sql/$(basename "$f")")
     done
+    # The acl dict (shared mailbox list) is written by the dict service, which runs as dovecot.
+    local dictdir="$MAILHOST_ROOT/var/lib/dovecot/db"
+    mkdir -p "$dictdir"
+    chmod 0750 "$dictdir"
+    if _can_chown; then chown dovecot:dovecot "$dictdir"; fi
     svc_apply dovecot "${files[@]}"
+    _install_shared_acl_sync
+}
+
+# The shared-mailbox ACL sync (spec §17.8) and, with systemd, its every-minute timer. Without
+# systemd, whoever changes shared access runs /usr/local/sbin/mailhost-shared-acl-sync.
+_install_shared_acl_sync() {
+    install_file "$MAILHOST_INSTALLER_DIR/bin/mailhost-shared-acl-sync" \
+        "$MAILHOST_ROOT/usr/local/sbin/mailhost-shared-acl-sync" 0755 root:root
+    _has_systemd || return 0
+    local unit units="$MAILHOST_ROOT/etc/systemd/system"
+    for unit in mailhost-shared-acl-sync.service mailhost-shared-acl-sync.timer; do
+        install_file "$MAILHOST_INSTALLER_DIR/templates/systemd/$unit" "$units/$unit" 0644 root:root
+    done
+    if any_changed "$units/mailhost-shared-acl-sync.service" "$units/mailhost-shared-acl-sync.timer"; then
+        systemctl daemon-reload
+    fi
+    systemctl enable --now mailhost-shared-acl-sync.timer >/dev/null 2>&1 \
+        || die "could not start mailhost-shared-acl-sync.timer"
 }

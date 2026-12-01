@@ -58,3 +58,12 @@ IMAP folders use `/` as the separator, and the mail store is Maildir++, which ke
 as one directory named with dots. So a folder name may not contain a `.`: Dovecot refuses
 `Projects/2026 Q1.v2` with "Character not allowed in mailbox name: '.'", while `Work/Boss` works.
 Step 7's folder picker must refuse a `.` too.
+
+## Shared mailboxes
+
+Members see a shared mailbox as `shared/<address>/` in their mail app. Their rights come from
+`v_shared_acl`: `/usr/local/sbin/mailhost-shared-acl-sync` writes them into the `dovecot-acl` files
+of the shared mailbox (as the `vmail` user) and asks Dovecot to update its shared list
+(`doveadm acl recalc`). With systemd it runs every minute (`mailhost-shared-acl-sync.timer`);
+without systemd, run it after changing shared access. `--full` rebuilds Dovecot's shared list for
+every shared mailbox.

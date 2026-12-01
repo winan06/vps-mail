@@ -172,3 +172,52 @@ block() { awk -v n="$1 {" '$0 == n { on = 1; next } on && /^}/ { exit } on' "$DC
     [[ "$(dn -h protocols)" != *sieve* ]]
     ! grep -vE '^[[:space:]]*#' "$DC/dovecot.conf" | grep -q managesieve
 }
+
+# ---- Task 11: shared mailboxes (spec §17.8) ----
+
+@test "acl plugin for all mail, imap_acl only for IMAP" {
+    module_dovecot >/dev/null
+    grep -qx 'mail_plugins = quota acl' "$DC/dovecot.conf"
+    [[ "$(block 'protocol imap')" == *imap_acl* ]]
+    [[ "$(block 'protocol lmtp')" != *imap_acl* ]]
+}
+
+@test "shared namespace and vfile ACLs with a 30 s cache" {
+    module_dovecot >/dev/null
+    ns=$(block 'namespace shared')
+    grep -qx '  type = shared' <<<"$ns"
+    grep -qx '  separator = /' <<<"$ns"
+    grep -qx '  prefix = shared/%%u/' <<<"$ns"
+    grep -qx '  location = maildir:%%h:INDEXPVT=~/shared/%%u' <<<"$ns"
+    grep -qx '  subscriptions = no' <<<"$ns"
+    grep -qx '  list = children' <<<"$ns"
+    [ "$(dn -h plugin/acl)" = vfile ]
+    [ "$(dn -h plugin/acl_shared_dict)" = proxy::acl ]
+    [ "$(dn -h plugin/acl_cache_secs)" = 30 ]
+}
+
+@test "acl dict is a Dovecot-owned file behind a vmail socket" {
+    module_dovecot >/dev/null
+    [[ "$(block dict)" == *"acl = file:/var/lib/dovecot/db/shared-mailboxes.db"* ]]
+    [ ! -e "$DC/mailhost-sql/dict-acl.conf.ext" ]
+    [ "$(stat -c %a "$MAILHOST_ROOT/var/lib/dovecot/db")" = 750 ]
+    s=$(block 'service dict')
+    [[ "$s" == *"unix_listener dict {"* && "$s" == *"user = vmail"* && "$s" == *"group = vmail"* && "$s" == *"mode = 0660"* ]]
+}
+
+@test "sync tool installed; its timer only with systemd" {
+    run module_dovecot
+    [ "$status" -eq 0 ]
+    [ "$(stat -c %a "$MAILHOST_ROOT/usr/local/sbin/mailhost-shared-acl-sync")" = 755 ]
+    [ ! -e "$MAILHOST_ROOT/etc/systemd/system/mailhost-shared-acl-sync.timer" ]
+    mkdir -p "$MAILHOST_SYSTEMD_DIR"
+    stub systemctl 0
+    run module_dovecot
+    [ "$status" -eq 0 ]
+    u="$MAILHOST_ROOT/etc/systemd/system/mailhost-shared-acl-sync"
+    grep -qx 'OnCalendar=minutely' "$u.timer"
+    grep -qx 'ExecStart=/usr/local/sbin/mailhost-shared-acl-sync' "$u.service"
+    grep -qx 'Type=oneshot' "$u.service"
+    grep -qx 'systemctl daemon-reload' "$STUB_LOG"
+    grep -qx 'systemctl enable --now mailhost-shared-acl-sync.timer' "$STUB_LOG"
+}

@@ -1,0 +1,12 @@
+# Written by mailhost-install (60-dovecot).
+[Unit]
+Description=Mailhost: write dovecot-acl files for shared mailboxes
+After=mariadb.service dovecot.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/mailhost-shared-acl-sync
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=full

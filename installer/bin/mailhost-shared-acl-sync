@@ -1,0 +1,277 @@
+#!/usr/bin/env bash
+# mailhost-shared-acl-sync: writes the dovecot-acl file of every folder of every shared mailbox
+# from v_shared_acl (spec §17.8). Installed to /usr/local/sbin by 60-dovecot and run every minute
+# by mailhost-shared-acl-sync.timer.
+#
+# Usage: mailhost-shared-acl-sync [--vmail-root DIR] [--state-dir DIR] [--full]
+#
+# Each shared Maildir (INBOX and every .Folder) gets one line "user=<member> <rights>" per
+# member, sorted. A shared mailbox with no members (or suspended) gets empty files, and a
+# maildir that is no longer shared (kind changed, deleted) loses its files. Files are written
+# atomically, owned by vmail with mode 0600, and only when they change; each one written is
+# printed as "changed <path>". Rows that are not plain values are refused (exit 2) and the rest
+# are still applied. Maildirs that do not exist yet are skipped: Dovecot creates them on first
+# delivery and the next run writes their files. A failed database read changes nothing.
+#
+# Root reads the database and runs doveadm; the files are written by a child running as vmail
+# (setpriv), so nothing planted in /var/vmail can steer a root write. Symlinks are never
+# followed.
+#
+# Dovecot keeps the list of who shares with whom (the acl dict behind LIST "shared/*") itself.
+# Each shared mailbox whose files changed gets a marker in the state dir, and
+# "doveadm acl recalc -u <address>" runs for every marker until it succeeds (exit 1 meanwhile).
+# Until one full pass has worked (and again after --full), every shared mailbox gets a marker.
+
+ACL_SQL="SELECT shared_maildir, member_login, rights FROM v_shared_acl
+UNION ALL
+SELECT CONCAT(d.name, '/', m.local_part, '/'), '', ''
+FROM mailboxes m JOIN domains d ON d.id = m.domain_id
+WHERE m.kind = 'shared'"
+
+ACL_ADDRESS_RE='^[a-z0-9._+-]+@[a-z0-9.-]+$'
+
+_acl_can_chown() { [[ ${MAILHOST_NO_CHOWN:-0} != 1 ]]; }
+
+# _acl_valid_maildir MAILDIR: <domain>/<local part>/ with no segment starting with a dot.
+_acl_valid_maildir() {
+    [[ $1 =~ ^[a-z0-9.-]+/[a-z0-9._+-]+/$ ]] || return 1
+    [[ $1 != .* && $1 != */.* ]]
+}
+
+# _acl_address MAILDIR: <domain>/<local part>/ -> <local part>@<domain>
+_acl_address() {
+    local d=${1%%/*} l=${1#*/}
+    echo "${l%/}@$d"
+}
+
+# The file holds the lines with a final newline, or nothing at all.
+_acl_bytes() { if [[ -n $1 ]]; then printf '%s\n' "$1"; fi; }
+
+# _acl_write FILE CONTENT: replaces FILE atomically unless it already holds CONTENT as a plain
+# file with mode 0600 (and owner vmail when chown is possible). mv -T replaces a symlink at
+# FILE instead of following it. Prints "changed FILE".
+_acl_write() {
+    local f=$1 content=$2 tmp
+    if [[ -f $f && ! -L $f ]] && cmp -s "$f" <(_acl_bytes "$content") \
+        && [[ $(stat -c %a "$f") == 600 ]] \
+        && { ! _acl_can_chown || [[ $(stat -c %U "$f") == vmail ]]; }; then
+        return 1
+    fi
+    tmp=$(mktemp "$(dirname "$f")/dovecot-acl.XXXXXX") || return 3
+    _acl_bytes "$content" >"$tmp"
+    chmod 0600 "$tmp"
+    if _acl_can_chown; then chown vmail:vmail "$tmp"; fi
+    mv -fT "$tmp" "$f"
+    echo "changed $f"
+}
+
+# _acl_queue STATE MAILDIR: asks for a doveadm acl recalc of the maildir's address: a marker in
+# STATE, or a "queue <address>" line when STATE is "-" (the vmail child), or nothing.
+_acl_queue() {
+    local state=$1 addr
+    addr=$(_acl_address "$2")
+    if [[ $state == - ]]; then
+        echo "queue $addr"
+    elif [[ -n $state ]]; then
+        mkdir -p "$state"
+        : >"$state/$addr"
+    fi
+}
+
+# _acl_dir_ok ROOT MAILDIR: the maildir exists and neither it nor its domain dir is a symlink.
+_acl_dir_ok() {
+    local dir="$1/${2%/}"
+    [[ -d $dir && ! -L $dir && ! -L $(dirname "$dir") ]]
+}
+
+# acl_sync_from_rows VMAIL_ROOT [STATE]: reads "maildir<TAB>member<TAB>rights" rows on stdin. A
+# row with an empty member only names a shared maildir (so it gets empty files when nobody else
+# is listed). STATE: a state dir for recalc markers, "-" to print them, or nothing.
+acl_sync_from_rows() {
+    local root=${1%/} state=${2-} line md rest member rights refused=0
+    local -A lines=()
+    while IFS= read -r line || [[ -n $line ]]; do
+        [[ -n $line ]] || continue
+        md=${line%%$'\t'*}
+        rest=${line#*$'\t'}
+        member=${rest%%$'\t'*}
+        rights=${rest#*$'\t'}
+        if ! _acl_valid_maildir "$md"; then
+            echo "refusing maildir: $md" >&2
+            refused=1
+            continue
+        fi
+        if [[ -z $member && -z $rights ]]; then
+            lines[$md]+=""
+            continue
+        fi
+        if ! [[ $member =~ $ACL_ADDRESS_RE && $rights =~ ^[a-z]+$ ]]; then
+            echo "refusing row for $md: $member $rights" >&2
+            refused=1
+            continue
+        fi
+        lines[$md]+="user=$member $rights"$'\n'
+    done
+
+    local all=0 dir content changed sub
+    if [[ $state == - ]]; then
+        all=${ACL_QUEUE_ALL:-0}
+    elif [[ -n $state && ! -e $state/.initialized ]]; then
+        all=1
+    fi
+    for md in $(printf '%s\n' "${!lines[@]}" | LC_ALL=C sort); do
+        _acl_dir_ok "$root" "$md" || continue
+        dir="$root/${md%/}"
+        content=$(printf '%s' "${lines[$md]}" | LC_ALL=C sort -u)
+        changed=0
+        for sub in "$dir" "$dir"/.[!.]*; do
+            [[ -d $sub && ! -L $sub ]] || continue
+            if _acl_write "$sub/dovecot-acl" "$content"; then changed=1; fi
+        done
+        # Dovecot keeps a list of the folders a member may see; it rebuilds it when it is gone.
+        if ((changed)) && [[ -f $dir/dovecot-acl-list && ! -L $dir/dovecot-acl-list ]]; then
+            rm -f "$dir/dovecot-acl-list"
+        fi
+        if ((changed || all)); then _acl_queue "$state" "$md"; fi
+    done
+    if ((refused)); then return 2; fi
+    return 0
+}
+
+# acl_remove_maildirs VMAIL_ROOT STATE MAILDIR...: removes the dovecot-acl files of maildirs that
+# are no longer shared and queues their recalc. rm never follows a symlink.
+acl_remove_maildirs() {
+    local root=${1%/} state=$2 md dir sub
+    shift 2
+    for md in "$@"; do
+        _acl_valid_maildir "$md" || continue
+        _acl_dir_ok "$root" "$md" || continue
+        dir="$root/${md%/}"
+        for sub in "$dir" "$dir"/.[!.]*; do
+            [[ -d $sub && ! -L $sub ]] || continue
+            if [[ -e $sub/dovecot-acl || -L $sub/dovecot-acl ]]; then
+                rm -f "$sub/dovecot-acl"
+                echo "removed $sub/dovecot-acl"
+            fi
+        done
+        rm -f "$dir/dovecot-acl-list"
+        _acl_queue "$state" "$md"
+    done
+}
+
+# acl_save_maildirs STATE: keeps the shared maildirs of the rows on stdin in STATE/shared-maildirs.
+acl_save_maildirs() {
+    local state=$1 tmp
+    mkdir -p "$state"
+    tmp=$(mktemp "$state/shared-maildirs.XXXXXX")
+    cut -f1 | while IFS= read -r md; do
+        if _acl_valid_maildir "$md"; then echo "$md"; fi
+    done | LC_ALL=C sort -u >"$tmp"
+    mv -fT "$tmp" "$state/shared-maildirs"
+}
+
+# acl_removed_maildirs STATE: the saved shared maildirs that the rows on stdin no longer list.
+acl_removed_maildirs() {
+    local state=$1 md
+    [[ -f $state/shared-maildirs ]] || { cat >/dev/null; return 0; }
+    local -A now=()
+    while IFS= read -r md; do
+        if [[ -n $md ]]; then now[$md]=1; fi
+    done < <(cut -f1)
+    while IFS= read -r md; do
+        _acl_valid_maildir "$md" || continue
+        [[ -n ${now[$md]:-} ]] || echo "$md"
+    done <"$state/shared-maildirs"
+}
+
+# acl_recalc_pending STATE_DIR: doveadm acl recalc for every marker. A marker is removed when the
+# recalc works, or when Dovecot does not know the user (exit 67: a suspended or deleted shared
+# mailbox, whose files are already empty). Returns 1 if any recalc failed (it is retried later).
+acl_recalc_pending() {
+    local state=$1 m addr rc failed=0
+    [[ -d $state ]] || return 0
+    for m in "$state"/*; do
+        [[ -f $m ]] || continue
+        addr=$(basename "$m")
+        [[ $addr =~ $ACL_ADDRESS_RE ]] || continue
+        rc=0
+        doveadm acl recalc -u "$addr" || rc=$?
+        if ((rc == 0)); then
+            rm -f "$m"
+        elif ((rc == 67)); then
+            echo "no such user for acl recalc, dropped: $addr" >&2
+            rm -f "$m"
+        else
+            echo "acl recalc failed (exit $rc), will retry: $addr" >&2
+            failed=1
+        fi
+    done
+    ((failed)) || : >"$state/.initialized"
+    return $failed
+}
+
+_acl_usage() { sed -n 's/^# Usage: //p' "${BASH_SOURCE[0]}"; }
+
+main() {
+    set -Eeuo pipefail
+    # The vmail child: apply the rows on stdin, print changed/removed/queue lines.
+    if [[ ${1:-} == --apply ]]; then
+        local root=${2:?} rows rc=0
+        shift 2
+        rows=$(cat)
+        acl_sync_from_rows "$root" - <<<"$rows" || rc=$?
+        acl_remove_maildirs "$root" - "$@"
+        return $rc
+    fi
+
+    local vmail_root=/var/vmail state=/var/lib/mailhost/shared-acl-sync full=0
+    local db_env=${MAILHOST_ROOT:-}/etc/mailhost/db.env db rows rc=0 line addr all self
+    while (($#)); do
+        case $1 in
+            --vmail-root) vmail_root=${2:?--vmail-root needs a directory}; shift 2 ;;
+            --state-dir) state=${2:?--state-dir needs a directory}; shift 2 ;;
+            --full) full=1; shift ;;
+            -h | --help) _acl_usage; return 0 ;;
+            *) echo "unknown option: $1" >&2; _acl_usage >&2; return 64 ;;
+        esac
+    done
+    [[ $EUID -eq 0 ]] || { echo "run as root" >&2; return 1; }
+    db=$(sed -n 's/^DB_NAME=//p' "$db_env")
+    [[ -n $db ]] || { echo "no DB_NAME in $db_env" >&2; return 1; }
+    # Read everything first: a failed query must not look like "no members anywhere".
+    rows=$(mysql --protocol=socket -N -B -D "$db" -e "$ACL_SQL")
+    mkdir -p "$state"
+    chmod 0700 "$state"
+    if ((full)); then rm -f "$state/.initialized"; fi
+    local -a removed=()
+    mapfile -t removed < <(acl_removed_maildirs "$state" <<<"$rows")
+
+    if getent passwd vmail >/dev/null && [[ ${MAILHOST_ACL_NO_DROP:-0} != 1 ]]; then
+        all=0
+        [[ -e $state/.initialized ]] || all=1
+        self=$(readlink -f "${BASH_SOURCE[0]}")
+        local out
+        out=$(ACL_QUEUE_ALL=$all setpriv --reuid=vmail --regid=vmail --clear-groups -- \
+            bash "$self" --apply "$vmail_root" "${removed[@]}" <<<"$rows") || rc=$?
+        while IFS= read -r line; do
+            case $line in
+                "queue "*)
+                    addr=${line#queue }
+                    if [[ $addr =~ $ACL_ADDRESS_RE ]]; then : >"$state/$addr"; fi
+                    ;;
+                "") ;;
+                *) echo "$line" ;;
+            esac
+        done <<<"$out"
+    else
+        acl_sync_from_rows "$vmail_root" "$state" <<<"$rows" || rc=$?
+        acl_remove_maildirs "$vmail_root" "$state" "${removed[@]}"
+    fi
+    if ((rc == 0 || rc == 2)); then acl_save_maildirs "$state" <<<"$rows"; fi
+    acl_recalc_pending "$state" || { ((rc)) || rc=1; }
+    return $rc
+}
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    main "$@"
+fi

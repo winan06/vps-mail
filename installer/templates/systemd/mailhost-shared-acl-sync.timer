@@ -1,0 +1,10 @@
+# Written by mailhost-install (60-dovecot).
+[Unit]
+Description=Mailhost: shared mailbox ACL sync every minute
+
+[Timer]
+OnCalendar=minutely
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
