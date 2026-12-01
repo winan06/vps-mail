@@ -36,7 +36,7 @@ Run a self-hosted mail service for several domains on one new Ubuntu VPS. Admins
 
 | Topic | Decision |
 |---|---|
-| Server | New dedicated VPS: Ubuntu 24.04 LTS, 2 vCPU, 4–6 GB RAM. Disk ≈ sum of quotas + 20%. |
+| Server | New dedicated VPS: Ubuntu 24.04 LTS, 2 vCPU, 4–6 GB RAM recommended; 1 GB is the minimum, with reduced protection (§18). Disk ≈ sum of quotas + 20%. |
 | Backend | PHP 8.3, plain MVC. Composer packages: Twig (auto-escaping templates) and PHPMailer. No framework. |
 | Rspamd source | Official Rspamd apt repo. Ubuntu's own package is outdated. |
 | DNS resolver | Local Unbound. Public resolvers and Pi-hole get refused by DNSBL providers. |
@@ -303,7 +303,7 @@ tests/                       # PHPUnit
 
 - **Usage:** `mailhost-install --config /etc/mailhost/install.conf`, which sets `MAIL_HOST`, `ADMIN_HOST`, `PRIMARY_DOMAIN`, `ADMIN_EMAIL` and `CF_API_TOKEN_FILE`.
 - **Pre-flight (stops on failure):**
-  - Ubuntu 24.04 and at least 4 GB RAM;
+  - Ubuntu 24.04 and at least 1 GB RAM (`MemTotal` ≥ 900,000 kB); the RAM also picks the size tier (§18);
   - `MAIL_HOST` is a full domain name and its A record points to this server;
   - PTR equals `MAIL_HOST`;
   - an outbound connection to a real MX on port 25 works;
@@ -555,3 +555,18 @@ New tables come in new migrations (0007 onward); 0001–0006 stay as reviewed.
 | 5 | Admin: shared mailboxes, directory fields, health and DMARC views, delivery search, CSV import + migration, quota and release approvals, admin 2FA |
 | 7 | Portal: out-of-office, mail rules, app passwords + 2FA, activity + alerts, spam lists + release requests, quota bar + requests, setup page and profile, autoconfig/autodiscover endpoints, CardDAV directory |
 | 8 | Acceptance tests for every addition |
+
+## 18. Server size tiers (added 2026-11-30)
+
+The installer sizes everything from the RAM it finds, so the same install works on a 1 GB VPS and on an 8 GB one. Core mail (SMTP, IMAP, the web app, spam filtering) is the same on every tier; only caches, worker counts and the heavier protections change.
+
+| Tier | `MemTotal` | What changes |
+|---|---|---|
+| tiny | < 1,800,000 kB (a "1 GB" or "1.5 GB" VPS) | 2 GB swap; no ClamAV (FR-045 exception below); a slimmed Rspamd (one normal worker, no neural network); small caches |
+| small | < 3,700,000 kB (a "2 GB" or "3 GB" VPS) | 1 GB swap; ClamAV on; small caches |
+| standard | < 7,500,000 kB (a "4 GB" to "6 GB" VPS, the recommended size) | no swap file; the values used elsewhere in this spec |
+| large | anything above | no swap file; bigger caches and more workers |
+
+- **The tier is saved** in `/etc/mailhost/tier` on the first run and kept on every re-run, even if the RAM changes. `mailhost-install --retier` detects it again (for example after a VPS upgrade), and `RESOURCE_TIER=` in `install.conf` forces one.
+- **FR-045 exception on tiny:** with no virus scanner, attachments of risky types (executables, scripts, macro-enabled Office files, archives containing them) are rejected instead (step 3). The install report and the admin health page say "Reduced protection: no virus scanning".
+- **Values:** `installer/tiers.conf` holds one value per tier for each key. Step 2 uses `swap_min_mb`, `mariadb_innodb_buffer_pool`, `mariadb_max_connections`, `redis_maxmemory`, `unbound_msg_cache`, `unbound_rrset_cache`, `unbound_threads`, `postfix_process_limit`, `dovecot_auth_workers` and `dovecot_imap_process_limit`. Later steps add `clamav`, `rspamd_normal_workers`, `rspamd_neural`, `php_fpm_max_children` and `migrate_concurrency`.

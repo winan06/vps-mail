@@ -18,7 +18,7 @@ These were checked against the Ubuntu 24.04 packages while writing:
 2. **Argon2id is confirmed.** Hashes from PHP's `password_hash(PASSWORD_ARGON2ID)` verify under Dovecot's `{ARGON2ID}` scheme (checked with `doveadm pw -t`), so spec §15 item 2 needs no bcrypt fallback.
 3. **`INSTALL_PROFILE=test` for the local VM (spec §13).** In the test profile, the network pre-flight checks (A record, PTR, outbound 25, `wg0`) warn instead of stopping the install, and certificates stay self-signed. Everything else is the same as production. `production` is the default and stays strict.
 4. **SRS.** postsrsd 1.10 uses Postfix tcp tables on 127.0.0.1:10001/10002, and the SRS domain is `MAIL_HOST`. A MySQL map ahead of postsrsd returns hosted senders unchanged, so only senders outside the hosted domains are ever rewritten. Bounces to SRS addresses are checked at RCPT through postsrsd's reverse map (`local_recipient_maps`). A forged SRS address is therefore refused during the SMTP conversation instead of bounced, which avoids backscatter.
-5. **RAM pre-flight: `MemTotal` ≥ 3,700,000 kB.** A "4 GB" VPS reports about 3.8 GiB, so a strict 4 GiB check would refuse it.
+5. **Size tiers (spec §18).** The pre-flight needs `MemTotal` ≥ 900,000 kB (a "1 GB" VPS reports about 960,000 kB). The RAM picks a tier (tiny < 1,800,000 kB, small < 3,700,000, standard < 7,500,000, large), saved in `/etc/mailhost/tier` and kept on re-runs unless `--retier` is given or `RESOURCE_TIER` is set in the config. Each module reads its sizes with `tier_value KEY` from `installer/tiers.conf`. The new module `03-swap` adds a swap file on tiny (2 GB) and small (1 GB).
 6. **Redis gets a generated password** (`requirepass`), even though it only listens on localhost.
 7. **The installer owns `main.cf`, `master.cf`, `dovecot.conf` and `redis.conf` completely.** Ubuntu's `/etc/dovecot/conf.d` is never loaded, so its PAM passdb can't let system users into IMAP. Local changes go in `/etc/mailhost/local/postfix-main.cf` (appended to `main.cf`, so its lines win) and `/etc/mailhost/local/dovecot/*.conf` (`!include_try`).
 8. **The IMAP folder separator is `/`**, matching the rule examples in 17.4. Task 9 checks whether Maildir++ accepts a `.` in folder names and records the answer for step 7's folder picker.
@@ -30,8 +30,8 @@ These were checked against the Ubuntu 24.04 packages while writing:
 ## Global Constraints
 
 - Target: Ubuntu 24.04 LTS, run as root. Scripts: `#!/usr/bin/env bash`, `set -Eeuo pipefail`, `shellcheck -x` clean.
-- Usage: `mailhost-install --config /etc/mailhost/install.conf [--only <module>]`. Config keys: `MAIL_HOST`, `ADMIN_HOST`, `PRIMARY_DOMAIN`, `ADMIN_EMAIL`, `CF_API_TOKEN_FILE` (spec §10), plus `INSTALL_PROFILE` (`production` | `test`, default `production`). An unknown key stops the install.
-- Modules, in this order: `00-preflight`, `05-tls-bootstrap`, `10-firewall`, `20-unbound`, `30-mariadb`, `40-redis`, `50-postfix`, `60-dovecot`, `80-nginx`, `85-certbot`, `99-report`. The gaps are for later steps: `70-clamav`, `75-rspamd` and `95-fail2ban` (step 3), `88-app` and `90-mailctl` (steps 4–5).
+- Usage: `mailhost-install --config /etc/mailhost/install.conf [--only <module>] [--retier]`. Config keys: `MAIL_HOST`, `ADMIN_HOST`, `PRIMARY_DOMAIN`, `ADMIN_EMAIL`, `CF_API_TOKEN_FILE` (spec §10), plus `INSTALL_PROFILE` (`production` | `test`, default `production`) and `RESOURCE_TIER` (`tiny` | `small` | `standard` | `large`, optional). An unknown key stops the install.
+- Modules, in this order: `00-preflight`, `03-swap`, `05-tls-bootstrap`, `10-firewall`, `20-unbound`, `30-mariadb`, `40-redis`, `50-postfix`, `60-dovecot`, `80-nginx`, `85-certbot`, `99-report`. The gaps are for later steps: `70-clamav`, `75-rspamd` and `95-fail2ban` (step 3), `88-app` and `90-mailctl` (steps 4–5).
 - Safe to re-run (FR-010, FR-012): every file goes through `install_file`. A second run with the same config changes no file, restarts no service, creates no backup directory and generates no secret. Backups go to `/var/lib/mailhost/install-backups/<RUN_ID>/<original path>`, where `RUN_ID` is the UTC time `YYYYmmddTHHMMSSZ`.
 - Never overwritten: anything under `/etc/mailhost/local/`, or a secret that already exists (`/etc/mailhost/db.env`, `/etc/mailhost/redis.pass`, `/etc/postsrsd.secret`).
 - Secrets: `openssl rand -hex 24` (48 characters, which fits `mailhostctl`'s 24–128 rule). Files are mode 0600, or 0640 with the reading service's group. A secret never appears in the log, the report, or a command line (`ps`): mysql gets it from a `--defaults-extra-file`, redis-cli from `REDISCLI_AUTH`.
@@ -59,8 +59,19 @@ These were checked against the Ubuntu 24.04 packages while writing:
 1. **A re-run changes nothing.** A second run with the same config must leave every file `unchanged`, reload nothing, create no backup directory and keep every secret. Pinned by acceptance C24 (Task 12).
 2. **The firewall never locks out SSH.** OpenSSH is allowed before `ufw --force enable`, and the module never resets or deletes rules. Pinned by bats in Task 3.
 3. **A revoked app password keeps working from Dovecot's auth cache.** After `revoked_at` is set and `doveadm auth cache flush <user>` runs, the password must fail. Pinned by acceptance C14 (Task 9). Step 4's `doveadm_kick` must flush the cache too.
-4. **A real 4 GB VPS fails the RAM check.** `MemTotal: 3880000 kB` must pass and `3600000 kB` must fail. Pinned by bats in Task 2.
+4. **A real 1 GB VPS fails the RAM check, or a re-run silently changes tier.** `MemTotal: 960000 kB` must pass as `tiny`; `850000 kB` must fail. A saved tier must survive a re-run on bigger hardware unless `--retier` is given. Pinned by bats in Task 2.
 5. **Mail from a subdomain of a hosted domain gets rejected as forged.** For example, a newsletter sending from `bounce@news.example.test` when `example.test` is hosted. The hosted-sender check must match the exact domain only (`parent_domain_matches_subdomains` without `smtpd_access_maps`). Pinned by acceptance C12 (Task 8).
+
+## Amendments from the first build (2026-12-01)
+
+The first build of this plan was lost with its workspace before it was pushed. Its final review found these problems, so the rebuild does them from the start (details: project doc `claude/mailhost-step2-rebuild-notes.md`):
+
+- **Task 1:** `mailhost-install` makes one 0700 stage root and removes it on exit; `staging_dir` makes 0700 dirs inside it (staged files hold secrets). `install.conf.example` is the production profile.
+- **Task 3:** SSH ports come from `sshd -T` (Port and ListenAddress), `ssh.socket`, sshd listeners and open sshd sessions, falling back to the OpenSSH profile and then 22/tcp. The allow rules come before `ufw default`, and `ufw default` runs only when the policy differs (it restarts an active firewall).
+- **Task 2 (swap):** an active swap file that is too small gets a second file for the gap.
+- **Task 4:** `pkg_install unbound dns-root-data`, and `root.key` is created when missing.
+- **Task 7:** the deploy hook is installed before `certbot certonly`, which gets `--deploy-hook`.
+- **Task 11:** the SQL acl dict is replaced by a Dovecot-owned file dict (Dovecot writes the dict itself), kept current by `doveadm acl recalc` from the sync tool. The sync tool writes as vmail, never follows a symlink, and removes the files of maildirs that are no longer shared.
 
 ---
 
@@ -132,7 +143,8 @@ These were checked against the Ubuntu 24.04 packages while writing:
   - In the test profile, the network checks become `WARN` lines and the install continues.
 - Checks (data sources can be overridden for tests):
   - `check_os`: `VERSION_ID="24.04"` and `ID=ubuntu` in `${MAILHOST_OS_RELEASE:-/etc/os-release}`.
-  - `check_ram`: `MemTotal` ≥ 3700000 kB in `${MAILHOST_MEMINFO:-/proc/meminfo}` (decision 5).
+  - `check_ram`: `MemTotal` ≥ 900000 kB in `${MAILHOST_MEMINFO:-/proc/meminfo}` (decision 5).
+- Also produces `select_tier` (run by `mailhost-install` before any module, so `--only` sees the tier): `RESOURCE_TIER` wins, then the saved `/etc/mailhost/tier` (unless `--retier`), then `detect_tier` from `MemTotal`. It sets `MAILHOST_TIER`. `module_preflight` writes the tier file only after the checks pass. Also `03-swap.sh`: `module_swap` makes `/swapfile` of `tier_value swap_min_mb` MB (when SwapTotal is short), sets `vm.swappiness = 10`, and adds the fstab line only after `swapon` works; in the test profile a refused `swapon` only warns.
   - `check_mail_host_a`: `dig +short A "$MAIL_HOST"` must include one of the addresses from `ip -4 -o addr show scope global`. A NAT'd host fails this check; the README says so.
   - `check_ptr`: `dig +short -x <that address>` must equal `"$MAIL_HOST."`.
   - `check_outbound_25`: within `timeout 10`, open `/dev/tcp/gmail-smtp-in.l.google.com/25` and read a line starting with `220`.
@@ -140,7 +152,9 @@ These were checked against the Ubuntu 24.04 packages while writing:
 
 - [ ] **Step 1: Write the failing tests** (stub `dig`, `ip` and `timeout`; fixture os-release and meminfo files):
   - `os: 24.04 passes, 22.04 fails`
-  - `ram: 3880000 kB passes, 3600000 kB fails`
+  - `ram: 960000 kB passes as tiny, 850000 kB fails, 3600000 kB is small`
+  - `tier: saved tier kept on bigger hardware; --retier detects again; RESOURCE_TIER wins`
+  - `swap: created once below swap_min_mb, fstab line once, swapon failure warns in test`
   - `a record: local address passes, foreign address fails, no record fails`
   - `ptr: "$MAIL_HOST." passes, other name fails`
   - `outbound 25: a 220 banner passes, a timeout fails`
@@ -183,7 +197,8 @@ It never calls `ufw reset` or `ufw delete`; `ufw allow` is already idempotent. I
 - It writes `/etc/unbound/unbound.conf.d/mailhost.conf` (0644). That file is a `server:` clause with:
   - `interface: 127.0.0.1` and `interface: ::1`, port 53;
   - `access-control` allowing 127.0.0.0/8 and ::1 only;
-  - `hide-identity: yes`, `hide-version: yes`, `qname-minimisation: yes`, `prefetch: yes`, `harden-dnssec-stripped: yes`.
+  - `hide-identity: yes`, `hide-version: yes`, `qname-minimisation: yes`, `prefetch: yes`, `harden-dnssec-stripped: yes`;
+  - `num-threads`, `msg-cache-size` and `rrset-cache-size` from the tier.
 
   Ubuntu's root trust-anchor snippet stays as shipped. The candidate file is validated on its own with `unbound-checkconf <file>` before the swap.
 - With systemd, it also writes `/etc/systemd/resolved.conf.d/mailhost.conf` with `DNS=127.0.0.1`, `Domains=~.` and `DNSStubListener=yes`, and restarts `systemd-resolved` if that file changed. Postfix's chroot copy of `resolv.conf` (127.0.0.53) then reaches Unbound through resolved, while Unbound does the recursion from this server's own IP (spec §2.2). Without systemd, `resolv.conf` is left alone.
@@ -214,7 +229,7 @@ It never calls `ufw reset` or `ufw delete`; `ufw allow` is already idempotent. I
 
 Steps inside `module_mariadb`:
 1. `pkg_install mariadb-server php8.3-cli php8.3-mysql composer rsync`.
-2. Install `/etc/mysql/mariadb.conf.d/90-mailhost.cnf`: `[mysqld]` with `bind-address = 127.0.0.1`, `skip-name-resolve`, `character-set-server = utf8mb4`, `collation-server = utf8mb4_unicode_ci` and `default-time-zone = '+00:00'`. Restart MariaDB if it changed.
+2. Install `/etc/mysql/mariadb.conf.d/90-mailhost.cnf`: `[mysqld]` with `bind-address = 127.0.0.1`, `skip-name-resolve`, `character-set-server = utf8mb4`, `collation-server = utf8mb4_unicode_ci`, `default-time-zone = '+00:00'`, and `innodb_buffer_pool_size` / `max_connections` from the tier. Restart MariaDB if it changed.
 3. Remove anonymous users and the `test` database if present. Root keeps Ubuntu's unix_socket authentication, with no password.
 4. Copy the repository's `app/` to `/opt/mailhost/app` with `rsync -a --delete --checksum --itemize-changes --exclude tests/ --exclude vendor/ --exclude phpunit.xml`. Any itemized line counts as changed. Then run `composer dump-autoload --no-dev --classmap-authoritative`; there are no runtime packages, so this works offline.
 5. `ensure_secret` for each password, written into `db.env` once.
@@ -244,7 +259,7 @@ Steps inside `module_mariadb`:
 - `supervised auto`, `daemonize yes`, `pidfile /run/redis/redis-server.pid`;
 - `logfile /var/log/redis/redis-server.log`, `dir /var/lib/redis`.
 
-Memory limits and eviction come in step 3, for Rspamd.
+plus `maxmemory` from the tier with `maxmemory-policy volatile-lru` (step 3 may tune it for Rspamd).
 
 - [ ] **Step 1: Write the failing tests:**
   - `binds loopback only with protected mode`;
@@ -323,7 +338,7 @@ Memory limits and eviction come in step 3, for Rspamd.
   - `virtual_mailbox_maps = proxy:mysql:/etc/postfix/sql/mailboxes.cf`;
   - `virtual_alias_maps = proxy:mysql:/etc/postfix/sql/aliases.cf`;
   - `virtual_transport = lmtp:unix:private/dovecot-lmtp`.
-- `message_size_limit = ${MESSAGE_SIZE_BYTES}` (from `settings.max_message_mb`) and `mailbox_size_limit = 0`. `recipient_delimiter` is not set at all.
+- `message_size_limit = ${MESSAGE_SIZE_BYTES}` (from `settings.max_message_mb`) and `mailbox_size_limit = 0`. `recipient_delimiter` is not set at all. `default_process_limit` from the tier.
 - TLS: `smtpd_tls_chain_files = /etc/mailhost/tls/privkey.pem, /etc/mailhost/tls/fullchain.pem`, `smtpd_tls_security_level = may`, `smtpd_tls_auth_only = yes`, `smtpd_tls_protocols = >=TLSv1.2`, `smtpd_tls_mandatory_protocols = >=TLSv1.2`, `smtp_tls_security_level = may`, `smtp_tls_CApath = /etc/ssl/certs`, `smtpd_tls_loglevel = 1`.
 - SASL: `smtpd_sasl_type = dovecot`, `smtpd_sasl_path = private/auth`, `smtpd_sasl_auth_enable = no` (switched on only for 587 and 465), `smtpd_sender_login_maps = proxy:mysql:/etc/postfix/sql/sender_login.cf`.
 - Port 25 restrictions:
@@ -409,6 +424,7 @@ Every SQL file has `driver = mysql`, `connect = host=/run/mysqld/mysqld.sock dbn
   - `service auth { unix_listener /var/spool/postfix/private/auth { user = postfix  group = postfix  mode = 0660 }  unix_listener auth-userdb { user = vmail  mode = 0600 } }`.
 - LMTP: `recipient_delimiter =` and `protocol lmtp { postmaster_address = postmaster@${PRIMARY_DOMAIN} }`.
 - `log_path = syslog`.
+- From the tier: `service auth-worker { process_limit }` and `service imap { process_limit }`.
 - `!include_try /etc/mailhost/local/dovecot/*.conf`.
 
 Validation: render the whole tree into a staging directory, then `doveconf -c <stage>/dovecot.conf -n > /dev/null` must exit 0. Swap. Start Dovecot the first time, `doveadm reload` afterwards.
@@ -439,7 +455,7 @@ Validation: render the whole tree into a staging directory, then `doveconf -c <s
 
 **Files:** Modify `installer/templates/dovecot/dovecot.conf`. Test: `installer/tests/unit/dovecot.bats` (extend it).
 
-**Interfaces:** Produces the user script location `/var/vmail/<domain>/<user>/sieve/mailhost.sieve`. Step 4's `sieve_compile` job writes it and compiles it with `sievec`. Settings:
+**Interfaces:** Produces the user script location `/var/vmail/<domain>/<user>/sieve/mailhost.sieve` (`sieve = file:~/sieve/mailhost.sieve`). Step 4's `sieve_compile` job writes it and compiles it with `sievec`. Settings:
 - `protocol lmtp { mail_plugins = $mail_plugins sieve }`.
 - In `plugin`:
   - `sieve = file:~/sieve/mailhost.sieve` (a single script file, with no ManageSieve-style active symlink), `sieve_user_log = ~/sieve/mailhost.log`;
@@ -513,6 +529,7 @@ Dovecot additions:
 
 **Interfaces:**
 - `module_report` writes `/root/mailhost-install-report.txt` (0600). It contains:
+  - the tier, and on tiny the line `Reduced protection: no virus scanning (spec §18)`;
   - versions (`postconf -h mail_version`, `dovecot --version`, `mariadb --version`, `redis-server --version`, `unbound -V` first line, `nginx -v`, `certbot --version`);
   - `active` or `inactive` for each of postfix, postsrsd, dovecot, mariadb, redis-server, unbound and nginx;
   - listening TCP sockets (`ss -ltnH`);
