@@ -1,0 +1,8 @@
+#!/bin/sh
+# Written by mailhost-install (85-certbot): after a certificate is issued or renewed, reload
+# the services that use the MAIL_HOST certificate, if they are running.
+for s in postfix dovecot nginx; do
+    if systemctl is-active --quiet "$s"; then
+        systemctl reload "$s"
+    fi
+done
