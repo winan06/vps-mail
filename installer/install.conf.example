@@ -1,0 +1,16 @@
+# /etc/mailhost/install.conf (see installer/README.md). Values are read, never executed.
+MAIL_HOST=mail.example.com
+ADMIN_HOST=mailadmin.example.com
+PRIMARY_DOMAIN=example.com
+ADMIN_EMAIL=admin@example.com
+
+# Production: a Cloudflare API token limited to the DNS zone, in a file of mode 0600
+# ("dns_cloudflare_api_token = ..."), for the ADMIN_HOST certificate (DNS-01).
+CF_API_TOKEN_FILE=/etc/mailhost/cloudflare.ini
+
+# production (the default) or test (a local VM or container: network checks only warn and
+# certificates stay self-signed). Use test only on a machine that is not a real mail server.
+INSTALL_PROFILE=production
+
+# Optional: tiny | small | standard | large. Leave unset to detect it from RAM (spec §18).
+#RESOURCE_TIER=small

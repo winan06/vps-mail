@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# shellcheck source-path=SCRIPTDIR
+# mailhost-install: turns a fresh Ubuntu 24.04 server into the mail host of spec §10. Safe to
+# run again: a second run with the same config changes nothing. See README.md.
+set -Eeuo pipefail
+
+MAILHOST_INSTALLER_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+export MAILHOST_INSTALLER_DIR
+# shellcheck source=lib/common.sh
+source "$MAILHOST_INSTALLER_DIR/lib/common.sh"
+
+usage() {
+    cat <<'EOF'
+Usage: mailhost-install --config FILE [--only MODULE] [--retier]
+
+  --config FILE   the install config (see install.conf.example); required
+  --only MODULE   run one module, for example --only postfix
+  --retier        detect the size tier from the RAM again (spec §18)
+EOF
+}
+
+main() {
+    local config='' only=''
+    MAILHOST_RETIER=0
+    while (($#)); do
+        case $1 in
+            --config) config=${2:-}; shift 2 || die "--config needs a file" ;;
+            --only) only=${2:-}; shift 2 || die "--only needs a module name" ;;
+            --retier) MAILHOST_RETIER=1; shift ;;
+            -h | --help) usage; exit 0 ;;
+            *) usage >&2; die "unknown option: $1" ;;
+        esac
+    done
+    export MAILHOST_RETIER
+    [[ -n $config ]] || { usage >&2; die "--config is required"; }
+    ((EUID == 0)) || die "run as root"
+
+    # One 0700 root for every staged file of this run; staged files hold secrets.
+    MAILHOST_STAGE_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/mailhost-stage.XXXXXX")
+    chmod 0700 "$MAILHOST_STAGE_ROOT"
+    export MAILHOST_STAGE_ROOT
+    trap 'rm -rf -- "$MAILHOST_STAGE_ROOT"' EXIT
+
+    load_config "$config"
+    export RUN_ID
+    _log INFO "run $RUN_ID start (profile $INSTALL_PROFILE)"
+
+    local -a modules=()
+    local f name ran=0
+    for f in "$MAILHOST_INSTALLER_DIR"/lib/[0-9][0-9]-*.sh; do
+        [[ -e $f ]] || continue
+        # shellcheck source=/dev/null
+        source "$f"
+        modules+=("$f")
+    done
+    # The tier is chosen before any module runs, so --only sees it too.
+    if declare -F select_tier >/dev/null; then select_tier; fi
+
+    for f in "${modules[@]}"; do
+        name=$(basename "$f" .sh)
+        name=${name#[0-9][0-9]-}
+        name=${name//-/_}
+        [[ -z $only || $only == "$name" || $only == "${name//_/-}" ]] || continue
+        say "== $name"
+        "module_$name"
+        ran=1
+    done
+    ((ran)) || die "no module named $only"
+    _log INFO "run $RUN_ID done"
+}
+
+main "$@"
